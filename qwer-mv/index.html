@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QWER MV 播放頁</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  #stage { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 100vh; background: #000; }
+  #player, #player iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #msg {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    color: #fff; font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
+    font-size: 15px; text-align: center; padding: 16px; box-sizing: border-box;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="player"></div>
+  <div id="msg"></div>
+</div>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var initialVideoId = params.get('v') || '';
+  var wantAutoplay = params.get('autoplay') === '1';
+  var startSeconds = parseInt(params.get('start') || '0', 10) || 0;
+
+  var player = null;
+  var ready = false;
+  var queued = [];
+  var currentVideoId = initialVideoId;
+  var unmuted = false;
+
+  function showMsg(text) {
+    var el = document.getElementById('msg');
+    el.textContent = text;
+    el.style.display = 'flex';
+  }
+  function hideMsg() {
+    document.getElementById('msg').style.display = 'none';
+  }
+
+  function post(event, extra) {
+    var msg = { type: 'yt-relay', event: event, videoId: currentVideoId };
+    if (extra) { for (var k in extra) msg[k] = extra[k]; }
+    try {
+      if (player && ready) {
+        msg.currentTime = player.getCurrentTime ? player.getCurrentTime() : 0;
+        msg.duration = player.getDuration ? player.getDuration() : 0;
+      }
+    } catch (e) {}
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, '*');
+    }
+  }
+
+  function startPlayback() {
+    if (!player || !ready) return;
+    try {
+      player.mute();
+      player.playVideo();
+    } catch (e) {}
+  }
+
+  function applyCommand(cmd) {
+    if (!cmd || cmd.type !== 'yt-relay-command') return;
+    if (!ready) { queued.push(cmd); return; }
+    try {
+      switch (cmd.command) {
+        case 'play':
+          startPlayback();
+          break;
+        case 'pause':
+          player.pauseVideo();
+          break;
+        case 'stop':
+          player.stopVideo();
+          break;
+        case 'load':
+          currentVideoId = cmd.videoId || currentVideoId;
+          unmuted = false;
+          hideMsg();
+          if (cmd.autoplay === false) {
+            player.cueVideoById({ videoId: currentVideoId, startSeconds: cmd.startSeconds || 0 });
+          } else {
+            player.mute();
+            player.loadVideoById({ videoId: currentVideoId, startSeconds: cmd.startSeconds || 0 });
+          }
+          break;
+        case 'seek':
+          player.seekTo(cmd.startSeconds || 0, true);
+          break;
+      }
+    } catch (e) {}
+  }
+
+  window.addEventListener('message', function (ev) {
+    var data = ev.data;
+    if (!data || typeof data !== 'object') return;
+    applyCommand(data);
+  });
+
+  window.onYouTubeIframeAPIReady = function () {
+    if (!initialVideoId) {
+      showMsg('尚未指定影片');
+      post('cued');
+      // Still create the player so later load commands work.
+    }
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      videoId: initialVideoId || undefined,
+      playerVars: {
+        playsinline: 1,
+        rel: 0,
+        modestbranding: 1,
+        origin: location.origin,
+        start: startSeconds || undefined
+      },
+      events: {
+        onReady: function () {
+          ready = true;
+          post('ready');
+          var pending = queued;
+          queued = [];
+          pending.forEach(applyCommand);
+          if (wantAutoplay && initialVideoId) startPlayback();
+        },
+        onStateChange: function (ev) {
+          var S = YT.PlayerState;
+          if (ev.data === S.PLAYING) {
+            hideMsg();
+            if (!unmuted) {
+              try { player.unMute(); player.setVolume(100); } catch (e) {}
+              unmuted = true;
+            }
+            post('playing');
+          } else if (ev.data === S.PAUSED) {
+            post('paused');
+          } else if (ev.data === S.ENDED) {
+            post('ended');
+          } else if (ev.data === S.BUFFERING) {
+            post('buffering');
+          } else if (ev.data === S.CUED) {
+            post('cued');
+          }
+        },
+        onError: function (ev) {
+          showMsg('播放錯誤 ' + ev.data);
+          post('error', { code: ev.data });
+        }
+      }
+    });
+  };
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  tag.onerror = function () {
+    showMsg('播放器載入失敗');
+    post('error', { code: 'api-load-failed' });
+  };
+  document.head.appendChild(tag);
+})();
+</script>
+</body>
+</html>
